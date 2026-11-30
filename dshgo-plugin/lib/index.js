@@ -58,7 +58,7 @@ function fmtTime(ts) {
 function videoItems(list) {
   return (list || []).map((v) => ({
     title: v.rank ? `#${v.rank} ${v.title}` : v.title,
-    subtitle: `${v.author || ''}${v.duration ? ' · ' + v.duration : ''}`,
+    subtitle: `${v.author || ''}${v.duration ? ' · ' + fmtDur(v.duration) : ''}`,
     trailing: fmtTime(v.view_at) || (v.play ? `${Math.round(v.play / 10000)}万播放` : ''),
     action: [
       v.bvid ? { id: 'summary', args: { bvid: v.bvid } } : null,
@@ -409,10 +409,12 @@ export function apply(ctx) {
       return { refresh: true }
     }
     const backHome = () => { toviewMode = 'popular'; return { refresh: true } }
+const toHistory = () => { toviewMode = 'history'; return { refresh: true } }
     registerPanel(ctx, 'bili-feed', buildFeedSnapshot, {
       refresh: () => ({ refresh: true }),
       cycleMode,
       backHome,
+      toHistory,
       summary: (scope, event) => openSummary(event.value && event.value.bvid),
       toview: (scope, event) => {
         const v = event.value || {}

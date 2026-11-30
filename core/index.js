@@ -1,18 +1,18 @@
 // @bili/core — B站 共享核心（纯 Node，零 dsh-go/cordis 依赖）。
 // 阶段 1 从 local-bili/lib/bili.js 等价抽取，行为保持一致；
 // 仅两处 WBI 请求（getWbiKeys / wbiRequest）增加明确超时，fallback 路径显式化。
-import { readFileSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 
 const BASE = 'https://api.bilibili.com'
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36'
 
-const HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-const CFG_PATH = path.join(HOME, 'bili-config.json') // 多账号仓库（唯一权威）
+const HOME = process.env.DSH_HOME || join(os.homedir(), '.dsh')
+const CFG_PATH = join(HOME, 'bili-config.json') // 多账号仓库（唯一权威）
 // 向后兼容 fallback：权威仓库不在时退回 local-bili 插件的本地 config.json（与原 bili.js 行为等价）
-const FALLBACK_CFG = path.join(HOME, 'dsh-go', 'plugins', 'local-bili', 'config.json')
+const FALLBACK_CFG = join(HOME, 'dsh-go', 'plugins', 'local-bili', 'config.json')
 
 const WBI_TIMEOUT_MS = 10_000 // WBI 请求明确超时（与 local-bgm 保持一致）
 
@@ -49,7 +49,10 @@ function readStore() {
 }
 
 function saveStore(store) {
-  writeFileSync(CFG_PATH, JSON.stringify(store, null, 2))
+  // 目录不存在时先建，避免首次写入（如 DSH_HOME 自定义到新目录）报错；
+  // 仓库含 Cookie 明文，落盘限 0600
+  mkdirSync(dirname(CFG_PATH), { recursive: true })
+  writeFileSync(CFG_PATH, JSON.stringify(store, null, 2), { mode: 0o600 })
 }
 
 function cookieParts(c) {
@@ -114,7 +117,7 @@ export async function importAccount(mid, cookie, { name = '', activate = false }
   if (activate || !store.active) store.active = String(mid)
   saveStore(store)
   loadConfig()
-  return { mid: String(mid), uname: nav.uname, level: nav.level_info && nav.level_info.current_level, coins: nav.money }
+  return { mid: String(mid), uname: nav.uname, level: nav.level, coins: nav.coins }
 }
 
 const reqHeaders = (withCookie = true) => {
@@ -135,9 +138,8 @@ async function request(path, { method = 'GET', query = {}, form = null, signal =
   for (const [k, v] of Object.entries(query)) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
   }
-  // signal 可选：不传时行为与旧版完全一致（无取消、无超时）；传了（含 timeout）就可被调用方取消
-  const opts = { method, headers: reqHeaders() }
-  if (signal) opts.signal = signal
+  // 默认 10 秒超时（WBI_TIMEOUT_MS）；调用方自带的 signal 通过 AbortSignal.any 叠加取消
+  const opts = { method, headers: reqHeaders(), signal: withDeadline(signal) }
   if (form) { opts.headers['Content-Type'] = 'application/x-www-form-urlencoded'; opts.body = new URLSearchParams(form).toString() }
   const res = await fetch(url, opts)
   return await res.json()
@@ -373,14 +375,14 @@ export async function getPopular(pn = 1, ps = 20) {
   const data = ok(json, '热门视频')
   return {
     no_more: data.no_more,
-    list: (data.list || []).map((v) => ({ bvid: v.bvid, title: v.title, author: v.owner && v.owner.name, duration: v.duration, play: v.stat && v.stat.view })),
+    list: (data.list || []).map((v) => ({ bvid: v.bvid, title: v.title, author: v.owner && v.owner.name, duration: v.duration, play: v.stat && v.stat.view, stat: v.stat || {} })),
   }
 }
 
 export async function getRank(rid = 0, type = 'all') {
   const json = await request('/x/web-interface/ranking/v2', { query: { rid, type } })
   const data = ok(json, '排行榜')
-  return (data.list || []).map((v, i) => ({ rank: v.rank ?? i + 1, bvid: v.bvid, title: v.title, author: v.owner && v.owner.name, duration: v.duration, play: v.stat && v.stat.view }))
+  return (data.list || []).map((v, i) => ({ rank: v.rank ?? i + 1, bvid: v.bvid, title: v.title, author: v.owner && v.owner.name, duration: v.duration, play: v.stat && v.stat.view, stat: v.stat || {} }))
 }
 
 export async function getNav() {

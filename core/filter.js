@@ -2,8 +2,8 @@
  * B站 争议度与阴谋论视频检测及过滤引擎 (filter.js)
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import os from 'node:os'
 
 export const CONSPIRACY_KEYWORD_DICT = {
@@ -48,11 +48,22 @@ const SENSATIONAL_PATTERNS = [
 
 // 语境豁免前缀：标题以这些开头时，是在辟谣 / 批驳 / 介绍资料，
 // 命中阴谋论词不代表视频本身在传播阴谋论（2026-11-29 修复误杀）。
+// 前缀带有正则元字符（如「为什么.*是错的」），模块加载时预编译一次
+// 避免每次调用 isDebunkContext 都在循环里 new RegExp。
 const DEBUNK_PREFIXES = [
   '辟谣', '谣言', '破除', '粉碎', '打假', '求证', '真相是', '揭秘：谣言',
-  '为什么.*是错的', '为什么.*站不住脚', '为什么.*不可信', '驳', '批驳', ' debunk',
+  '为什么.*是错的', '为什么.*站不住脚', '为什么.*不可信', '驳', '批驳', 'debunk',
   '谣言粉碎机', '科学辟谣', '证据不足', '假的', '别信', '不要信', '别再传',
 ]
+
+// 预编译前缀正则（与旧版逐条 new RegExp(`^(?:${prefix})`) 语义一致）
+const DEBUNK_PREFIX_RES = DEBUNK_PREFIXES.map((prefix) => {
+  try {
+    return new RegExp(`^(?:${prefix})`)
+  } catch {
+    return null
+  }
+}).filter(Boolean)
 
 // 整段正则豁免：标题里出现这些组合时视为中性讨论/科普/反驳
 const DEBUNK_PATTERNS = [
@@ -74,9 +85,7 @@ export function isDebunkContext(title) {
   for (const p of DEBUNK_PATTERNS) {
     if (p.test(t)) return true
   }
-  for (const prefix of DEBUNK_PREFIXES) {
-    // 支持「为什么.*是错的」这类带正则元字符的前缀写法
-    const re = new RegExp(`^(?:${prefix})`)
+  for (const re of DEBUNK_PREFIX_RES) {
     if (re.test(lower)) return true
   }
   return false
@@ -114,6 +123,7 @@ export function saveFilterConfig(patch = {}) {
   const next = { ...cur, ...patch }
   const p = filterConfigPath()
   try {
+    mkdirSync(dirname(p), { recursive: true }) // 目录不存在时先建，避免首写报错
     writeFileSync(p, JSON.stringify(next, null, 2), 'utf8')
   } catch (e) {
     console.error('Failed to save filter config:', e)
@@ -215,8 +225,10 @@ export function evaluateVideo(video, options = {}) {
     }
   }
 
-  // 6. 最终判定
-  if (result.score >= cfg.threshold) {
+  // 6. 最终判定：总分越线才拦截。
+  // 辟谣/中性讨论语境下阴谋论词只计分不拦截（与上方 docstring 一致），
+  // 因此阈值越线判定同样需要 `!debunk` 守卫（2026-11-30 修复：豁免语境误拦）。
+  if (!debunk && result.score >= cfg.threshold) {
     result.blocked = true
   }
 

@@ -13,6 +13,7 @@ export const inject = ['tools']
 const BASE = 'https://api.bilibili.com'
 const MANGA = 'https://manga.bilibili.com'
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36'
+const FETCH_TIMEOUT_MS = 10_000 // 接口请求统一默认超时（头像下载单独 15s）
 
 let cookieHeader = ''
 let csrf = ''
@@ -130,7 +131,7 @@ export async function biliImportAccount(mid, cookie, { name = '', activate = fal
   writeFileSync(configPath(), JSON.stringify(store, null, 2))
   syncToDshFish(store)
   loadConfig()
-  return { mid: String(mid), uname: nav.uname, level: nav.level_info && nav.level_info.current_level, coins: nav.money }
+  return { mid: String(mid), uname: nav.uname, level: nav.level, coins: nav.coins }
 }
 
 function loadConfig() {
@@ -153,7 +154,7 @@ const reqHeaders = (withCookie = true) => {
 async function request(path, { method = 'GET', query = {}, form = null } = {}) {
   const url = new URL(BASE + path)
   for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
-  const opts = { method, headers: reqHeaders() }
+  const opts = { method, headers: reqHeaders(), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
   if (form) { opts.headers['Content-Type'] = 'application/x-www-form-urlencoded'; opts.body = new URLSearchParams(form).toString() }
   const res = await fetch(url, opts)
   return await res.json()
@@ -172,7 +173,7 @@ async function getWbiKeys(force = false) {
   if (!force && wbiCache && Date.now() - wbiCache.at < 3600_000) return wbiCache
   // nav 未登录也返回 wbi_img
   const url = new URL(BASE + '/x/web-interface/nav')
-  const res = await fetch(url, { headers: reqHeaders() })
+  const res = await fetch(url, { headers: reqHeaders(), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
   const json = await res.json()
   const img = json?.data?.wbi_img
   if (!img?.img_url || !img?.sub_url) throw new Error('获取 Wbi 口令失败')
@@ -192,7 +193,7 @@ async function wbiRequest(path, params = {}) {
     return `${encodeURIComponent(k)}=${encodeURIComponent(v)}`
   }).join('&')
   const wRid = createHash('md5').update(query + mixin).digest('hex')
-  const res = await fetch(BASE + path + '?' + query + '&w_rid=' + wRid, { headers: reqHeaders() })
+  const res = await fetch(BASE + path + '?' + query + '&w_rid=' + wRid, { headers: reqHeaders(), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
   return await res.json()
 }
 
@@ -268,7 +269,6 @@ async function getSummary(bvid) {
     facts: [],
     quotes: quotes.length ? quotes : undefined,
     bvid,
-    title: view.title,
     available: true,
     stid: d.stid,
     summary: summaryText,
@@ -470,6 +470,7 @@ async function fetchAvatar(mid, saveDir = '/tmp/bili-avatars') {
   const ck = buvid3 ? `buvid3=${buvid3}` : ''
   const r = await fetch(`https://api.bilibili.com/x/web-interface/card?mid=${mid}`, {
     headers: { ...reqHeaders(false), Cookie: ck, Referer: `https://space.bilibili.com/${mid}` },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const j = await r.json()
   if (j.code !== 0) throw new Error(`拿头像失败 code=${j.code} ${j.message}`)
@@ -491,6 +492,7 @@ async function vipSign() {
     method: 'POST',
     headers: { ...reqHeaders(), 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://www.bilibili.com/' },
     body: new URLSearchParams({ csrf }).toString(),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const json = await res.json()
   if (json.code === 0) return { ok: true, what: '大会员积分' }
@@ -504,6 +506,7 @@ async function mangaSign() {
     headers: { 'User-Agent': UA, Referer: 'https://manga.bilibili.com/', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ platform: 'android' }).toString(),
     redirect: 'follow',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const json = await res.json()
   if (json.code === 0) return { ok: true, what: '漫画' }
@@ -516,6 +519,7 @@ async function mangaSignInfo() {
     method: 'POST',
     headers: { 'User-Agent': UA, Referer: 'https://manga.bilibili.com/' },
     redirect: 'follow',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const json = await res.json()
   const d = ok(json, '漫画签到状态')
@@ -567,6 +571,7 @@ async function sendMsg(receiverId, text) {
       ...(cookieHeader ? { Cookie: cookieHeader } : {}),
     },
     body,
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
   const json = await res.json()
   if (json.code !== 0) throw new Error(`发送私信失败 code=${json.code} ${json.message}`)
@@ -889,7 +894,7 @@ export function apply(ctx) {
     },
     output: strOutput,
     async execute(args) {
-      if (args.action === 'set' || Object.keys(args).some((k) => k !== 'action')) {
+      if (args.action === 'set' || Object.entries(args).some(([k, v]) => k !== 'action' && v !== undefined)) {
         const patch = {}
         if (args.enabled !== undefined) patch.enabled = args.enabled
         if (args.blockConspiracy !== undefined) patch.blockConspiracy = args.blockConspiracy
