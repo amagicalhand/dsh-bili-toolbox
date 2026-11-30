@@ -1,0 +1,38 @@
+{
+  "name": "local-bili",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "B站助手", "en": "Bilibili" },
+    "icon": "bookmark",
+    "wants": ["clipboard"],
+    "contributes": {
+      "composer.actions": [
+        { "id": "fav-bv", "label": { "zh": "收藏BV", "en": "Fav BV" }, "icon": "bookmark" },
+        { "id": "toview-bv", "label": { "zh": "稍后看BV", "en": "Later" }, "icon": "clock" }
+      ],
+      "composer.tools": [
+        { "id": "summary-bv", "label": { "zh": "总结BV", "en": "Summary" }, "icon": "tip" },
+        { "id": "import-cookie", "label": { "zh": "导入Cookie", "en": "Add ck" }, "icon": "add" }
+      ],
+      "panels": [
+        { "id": "bili", "title": { "zh": "B站收藏夹", "en": "Bilibili" }, "icon": "bookmark", "placement": ["features", "session.tab"] },
+        { "id": "bili-feed", "title": { "zh": "发现", "en": "Discover" }, "icon": "featured", "placement": ["features", "session.tab"] },
+        { "id": "bili-nav", "title": { "zh": "我的账号", "en": "Account" }, "icon": "badge", "placement": ["features", "session.tab"] },
+        { "id": "bili-summary", "title": { "zh": "AI总结", "en": "AI Summary" }, "icon": "tip", "placement": ["features", "session.tab"] },
+        { "id": "bili-filter", "title": { "zh": "屏蔽与安全", "en": "Filter" }, "icon": "shield", "placement": ["features", "session.tab"] }
+      ]
+    }
+  }
+}
