@@ -35,17 +35,23 @@ const DEBUNK_PATTERNS = [
   /(?:历史|资料|档案|文献|考据|起源|由来).{0,8}(?:介绍|梳理|科普|汇编|合集)/,
 ]
 
-const DEBUNK_PREFIXES = ['辟谣', '谣言', '破除', '粉碎', '打假', '求证', '真相是', '驳', '批驳', ' debunk', '谣言粉碎机', '科学辟谣', '证据不足', '假的', '别信', '不要信', '别再传']
+const DEBUNK_PREFIXES = ['辟谣', '谣言', '破除', '粉碎', '打假', '求证', '真相是', '驳', '批驳', 'debunk', '谣言粉碎机', '科学辟谣', '证据不足', '假的', '别信', '不要信', '别再传']
+
+const DEBUNK_PREFIX_RES = DEBUNK_PREFIXES.map((prefix) => {
+  try {
+    return new RegExp(`^(?:${prefix})`)
+  } catch {
+    return null
+  }
+}).filter(Boolean)
 
 function isDebunkContext(title) {
   const t = String(title || '').trim()
   if (!t) return false
   const lower = t.toLowerCase()
   for (const p of DEBUNK_PATTERNS) if (p.test(t)) return true
-  for (const prefix of DEBUNK_PREFIXES) {
-    try {
-      if (new RegExp(`^(?:${prefix})`).test(lower)) return true
-    } catch { /* 前缀里若有正则元字符写错，跳过这一条 */ }
+  for (const re of DEBUNK_PREFIX_RES) {
+    if (re.test(lower)) return true
   }
   return false
 }
@@ -89,22 +95,24 @@ export function evaluateFishVideo(v) {
 
   const debunk = isDebunkContext(title)
   if (debunk) result.reasons.push('语境豁免：辟谣/中性讨论，只计分不拦截')
-  if (cfg.blockConspiracy && !debunk) {
+  if (cfg.blockConspiracy) {
     for (const cat of (cfg.activeCategories || [])) {
       for (const kw of (CONSPIRACY_KEYWORD_DICT[cat] || [])) {
         if (lowerTitle.includes(kw.toLowerCase())) {
           result.matchedWords.push(kw)
           result.score += (cat === 'pseudoHistory' || cat === 'healthPanic') ? 3.0 : 2.0
           result.reasons.push(`命中[${cat}]关键词: ${kw}`)
-          if (cat === 'pseudoHistory' || cat === 'healthPanic' || cat === 'deepState') result.blocked = true
+          if (!debunk && (cat === 'pseudoHistory' || cat === 'healthPanic' || cat === 'deepState')) result.blocked = true
         }
       }
     }
-    for (const re of SENSATIONAL_PATTERNS) {
-      if (re.test(title)) {
-        result.score += 2.5
-        result.reasons.push('命中营销号典型煽动/恐慌句式')
-        break
+    if (!debunk) {
+      for (const re of SENSATIONAL_PATTERNS) {
+        if (re.test(title)) {
+          result.score += 2.5
+          result.reasons.push('命中营销号典型煽动/恐慌句式')
+          break
+        }
       }
     }
   }
@@ -120,7 +128,7 @@ export function evaluateFishVideo(v) {
       else if (result.score >= 1.5) result.score += 2.0
     }
   }
-  if (!result.blocked && result.score >= cfg.threshold) result.blocked = true
+  if (!debunk && !result.blocked && result.score >= cfg.threshold) result.blocked = true
   return result
 }
 

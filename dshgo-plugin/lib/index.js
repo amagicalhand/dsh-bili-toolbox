@@ -173,7 +173,7 @@ async function buildFeedSnapshot() {
       sectionTitle: title,
       actions: [
         { label: toviewMode === 'rank' ? '切到热门' : '切到排行', action: 'cycleMode' },
-        { label: '看记录', action: 'cycleMode' },
+        { label: '看记录', action: 'toHistory' },
         { label: '刷新', action: 'refresh' },
       ],
       list: videoItems(filteredData),
@@ -409,7 +409,7 @@ export function apply(ctx) {
       return { refresh: true }
     }
     const backHome = () => { toviewMode = 'popular'; return { refresh: true } }
-const toHistory = () => { toviewMode = 'history'; return { refresh: true } }
+    const toHistory = () => { toviewMode = 'history'; return { refresh: true } }
     registerPanel(ctx, 'bili-feed', buildFeedSnapshot, {
       refresh: () => ({ refresh: true }),
       cycleMode,
