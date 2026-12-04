@@ -292,31 +292,70 @@ function median(arr) {
 
 const fmtPct = (x) => `${(x * 100).toFixed(2)}%`
 
-// 从热门榜拉两组做基线：每个分区的中位评论率 + 全局中位赞评倒挂比
+function durationBucketOf(duration) {
+  return (Number(duration) || 0) >= 180 ? 'long' : 'short'
+}
+
+function summarizeBucket(rows) {
+  return {
+    n: rows.length,
+    medianCommentRate: median(rows.map((r) => r.commentRate)),
+    medianLikeRate: median(rows.map((r) => r.likeRate)),
+    medianDanmakuRate: median(rows.map((r) => r.danmakuRate)),
+    medianReplyLike: median(rows.filter((r) => r.like >= 50).map((r) => r.replyLike)),
+    medianCoinLike: median(rows.filter((r) => r.like >= 50).map((r) => r.coinLike)),
+  }
+}
+
+function pickBaseline(bl, tid, duration) {
+  const bucket = durationBucketOf(duration)
+  const strat = bl.byTidBucket?.get(`${tid}:${bucket}`)
+  if (strat && strat.n >= 10) return strat
+  const bGlobal = bl.byBucket?.get(bucket)
+  if (bGlobal && bGlobal.n >= 10) return bGlobal
+  return bl.global
+}
+
+// 从热门榜拉两组做基线：按 (分区, 时长档位) 分层统计中位数
 async function loadBaseline(force = false) {
   if (!force && baselineCache.at && Date.now() - baselineCache.at < 6 * 3600_000) return baselineCache
-  const byTid = new Map()
-  const gRate = []
-  const gRl = []
+  const byTidBucket = new Map()
+  const byBucket = new Map()
+  const allRows = []
   for (let pn = 1; pn <= 2; pn++) {
     const d = ok(await request('/x/web-interface/popular', { query: { pn, ps: 50 } }), '热门视频基线')
     for (const v of d.list || []) {
       const st = v.stat || {}
       const tid = v.tid ?? 0
-      if (st.view > 0) {
-        const rate = (st.reply || 0) / st.view
-        gRate.push(rate)
-        if (!byTid.has(tid)) byTid.set(tid, [])
-        byTid.get(tid).push(rate)
+      const view = st.view || 0
+      if (view <= 0) continue
+      const like = st.like || 0
+      const reply = st.reply || 0
+      const coin = st.coin || 0
+      const danmaku = st.danmaku || 0
+      const bucket = durationBucketOf(v.duration)
+      const row = {
+        commentRate: reply / view,
+        likeRate: like / view,
+        danmakuRate: danmaku / view,
+        like,
+        replyLike: like > 0 ? reply / like : 0,
+        coinLike: like > 0 ? coin / like : 0,
       }
-      if (st.like > 0) gRl.push((st.reply || 0) / st.like)
+      allRows.push(row)
+      const key = `${tid}:${bucket}`
+      if (!byTidBucket.has(key)) byTidBucket.set(key, [])
+      byTidBucket.get(key).push(row)
+      if (!byBucket.has(bucket)) byBucket.set(bucket, [])
+      byBucket.get(bucket).push(row)
     }
     if (d.no_more) break
   }
   baselineCache = {
     at: Date.now(),
-    byTid: new Map([...byTid.entries()].map(([t, rates]) => [t, { medianCommentRate: median(rates), n: rates.length }])),
-    global: { medianCommentRate: median(gRate), medianReplyLike: median(gRl) },
+    byTidBucket: new Map([...byTidBucket.entries()].map(([k, rows]) => [k, summarizeBucket(rows)])),
+    byBucket: new Map([...byBucket.entries()].map(([k, rows]) => [k, summarizeBucket(rows)])),
+    global: summarizeBucket(allRows),
   }
   return baselineCache
 }
@@ -353,13 +392,19 @@ async function scoreControversy(bvid, opts = {}) {
   const danmakuRate = play > 0 ? danmaku / play : 0
 
   const bl = await loadBaseline()
+  const strat = pickBaseline(bl, tid, view.duration)
   let baseRate = opts.commentRateBase
   if (baseRate === undefined || baseRate === null) {
-    const perTid = bl.byTid.get(tid)
-    baseRate = perTid && perTid.n >= 10 ? perTid.medianCommentRate : bl.global.medianCommentRate
+    baseRate = strat.medianCommentRate
   }
   if (!(baseRate > 0)) baseRate = bl.global.medianCommentRate || 0.01
-  const baseRl = bl.global.medianReplyLike
+  const baseRl = strat.medianReplyLike || bl.global.medianReplyLike || 0.05
+  const baseCoinLike = strat.medianCoinLike || bl.global.medianCoinLike || 0.15
+  const baseDanmaku = strat.medianDanmakuRate || bl.global.medianDanmakuRate || 0.005
+  const coin = st.coin || 0
+  const priorK = 50
+  const smoothedRl = like === 0 && reply > 0 ? Infinity : (reply + priorK * baseRl) / (like + priorK)
+  const smoothedCoinLike = (coin + priorK * baseCoinLike) / (like + priorK)
   const rel = baseRate > 0 ? commentRate / baseRate : 0
 
   const results = []
@@ -367,32 +412,37 @@ async function scoreControversy(bvid, opts = {}) {
     const v = tierOf(rel, 1.5, 3, 7.5)
     results.push({
       id: 'A', verdict: v, label: TIER_LABEL[v], value: Number(rel.toFixed(2)), unit: 'x基线',
-      reason: `评论率 ${fmtPct(commentRate)}，是分区基线 ${fmtPct(baseRate)} 的 ${rel.toFixed(1)} 倍（争议研究：7.5 倍为强争议信号）`,
+      reason: `评论率 ${fmtPct(commentRate)}，是分层基线 ${fmtPct(baseRate)} 的 ${rel.toFixed(1)} 倍（争议研究：7.5 倍为强争议信号）`,
     })
   }
   if (schemes.includes('B')) {
     const t = opts.bTiers || {}
-    const v = replyLike === Infinity ? 'high' : tierOf(replyLike, t.notice ?? 0.5, t.dispute ?? 1, t.high ?? 2)
+    const v = smoothedRl === Infinity ? 'high' : tierOf(smoothedRl, t.notice ?? 0.5, t.dispute ?? 1, t.high ?? 2)
     results.push({
-      id: 'B', verdict: v, label: TIER_LABEL[v], value: replyLike === Infinity ? '∞' : Number(replyLike.toFixed(2)), unit: '评论/点赞',
-      reason: replyLike === Infinity ? '有评论但 0 点赞，评论区与好评完全倒挂' : `评论/点赞比 ${replyLike.toFixed(2)}${baseRl ? `（全局基线 ${baseRl.toFixed(2)}）` : ''}`,
+      id: 'B', verdict: v, label: TIER_LABEL[v], value: smoothedRl === Infinity ? '∞' : Number(smoothedRl.toFixed(2)), unit: '平滑评论/点赞',
+      reason: smoothedRl === Infinity ? '有评论但 0 点赞，评论区与好评完全倒挂' : `平滑评赞比 ${smoothedRl.toFixed(2)}（分层基线 ${baseRl.toFixed(2)}）`,
     })
   }
   if (schemes.includes('C')) {
     const norm = (x, hi) => Math.min(1, x / hi)
-    const s = 40 * norm(rel, 7.5)
-      + 30 * (replyLike === Infinity ? 1 : Math.min(1, replyLike / 2))
-      + 20 * norm(danmakuRate / Math.max(baseRate * 8, 1e-5), 1)
-      + 10 * norm(reply / Math.max(like + (st.coin || 0), 1), 2)
+    const rawScore = 45 * norm(rel, 7.5)
+      + 35 * (smoothedRl === Infinity ? 1 : norm(smoothedRl, 2))
+      + 20 * norm(danmakuRate / Math.max(baseDanmaku * 3, 1e-5), 1)
+    const coinRatio = baseCoinLike > 0 ? smoothedCoinLike / baseCoinLike : 1
+    const coinFactor = Math.min(1.1, Math.max(0.75, 1.05 - 0.15 * Math.min(2, coinRatio)))
+    const s = Math.min(100, Math.max(0, rawScore * coinFactor))
     const v = s >= 80 ? 'high' : s >= 60 ? 'dispute' : s >= 40 ? 'notice' : 'safe'
     results.push({
       id: 'C', verdict: v, label: TIER_LABEL[v], value: Math.round(s), unit: '分/100',
-      reason: `综合分 ${Math.round(s)}/100（评论率 40% + 赞评倒挂 30% + 弹幕 20% + 收益失衡 10%）`,
+      reason: `综合分 ${Math.round(s)}/100（评论率 45% + 平滑赞评比 35% + 弹幕比 20%，投币认可调节系数 ${coinFactor.toFixed(2)}）`,
     })
   }
 
   // 阴谋论与煽动性套路检测
-  const filterEval = evaluateVideo({ title: view.title, author: view.owner && view.owner.name, stat: st })
+  const filterEval = evaluateVideo(
+    { title: view.title, author: view.owner && view.owner.name, stat: st },
+    { baseReplyLike: baseRl, baseCoinLike },
+  )
   if (filterEval.blocked || filterEval.matchedWords.length > 0) {
     results.unshift({
       id: 'Conspiracy',

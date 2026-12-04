@@ -206,17 +206,24 @@ export function evaluateVideo(video, options = {}) {
     }
   }
 
-  // 5. 结合赞评比争议度模型 (arXiv:1907.00435 倒挂模型)
+  // 5. 结合经验贝叶斯平滑的赞评比与币赞比模型 (arXiv:1907.00435)
   const stat = video.stat || {}
   const view = Number(stat.view || video.play || 0)
   const like = Number(stat.like || 0)
   const reply = Number(stat.reply || 0)
+  const coin = Number(stat.coin || 0)
+  const baseReplyLike = Number(options.baseReplyLike) > 0 ? Number(options.baseReplyLike) : 0.05
+  const baseCoinLike = Number(options.baseCoinLike) > 0 ? Number(options.baseCoinLike) : 0.15
+  const priorK = 50
+  const smoothedReplyLike = like >= 0 ? (reply + priorK * baseReplyLike) / (like + priorK) : 0
+  const smoothedCoinLike = like >= 0 ? (coin + priorK * baseCoinLike) / (like + priorK) : 0
+  const positiveEndorsement = like >= 50 && smoothedReplyLike < baseReplyLike * 1.5 && smoothedCoinLike >= baseCoinLike * 0.5
 
   if (cfg.checkRatio && like >= 50 && reply > 0) {
-    const ratio = reply / like
+    const ratio = smoothedReplyLike
     if (ratio >= cfg.controversyRatio) {
       result.controversy = true
-      result.reasons.push(`赞评比倒挂 (评赞比 ${(ratio * 100).toFixed(1)}% >= ${(cfg.controversyRatio * 100).toFixed(1)}%)`)
+      result.reasons.push(`赞评比倒挂 (平滑评赞比 ${(ratio * 100).toFixed(1)}% >= ${(cfg.controversyRatio * 100).toFixed(1)}%)`)
       if (cfg.blockDispute && ratio >= 1.0) {
         result.blocked = true
       } else if (result.score >= 1.5) {
@@ -227,9 +234,13 @@ export function evaluateVideo(video, options = {}) {
 
   // 6. 最终判定：总分越线才拦截。
   // 辟谣/中性讨论语境下阴谋论词只计分不拦截（与上方 docstring 一致），
-  // 因此阈值越线判定同样需要 `!debunk` 守卫（2026-11-30 修复：豁免语境误拦）。
+  // 若仅命中软性营销号/煽动特征且互动正常（高赞低争议+有投币认可），降权放行避免误杀反讽整活。
   if (!debunk && result.score >= cfg.threshold) {
-    result.blocked = true
+    if (!result.blocked && positiveEndorsement) {
+      result.reasons.push('互动正常且无明显争议（平滑评赞比低、投币认可正常），未仅凭软性标题分拦截')
+    } else {
+      result.blocked = true
+    }
   }
 
   return result
